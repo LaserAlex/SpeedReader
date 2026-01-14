@@ -27,7 +27,64 @@ try:
 except ImportError:
     HAS_WIN32GUI = False
 
-__version__ = "0.9.0"
+try:
+    import winreg
+    HAS_WINREG = True
+except ImportError:
+    HAS_WINREG = False
+
+__version__ = "1.0.0"
+
+# Registry key for Windows startup
+STARTUP_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+STARTUP_REG_NAME = "SpeedReader"
+
+
+def get_startup_enabled() -> bool:
+    """Check if SpeedReader is set to run on Windows startup."""
+    if not HAS_WINREG:
+        return False
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REG_KEY, 0, winreg.KEY_READ)
+        try:
+            winreg.QueryValueEx(key, STARTUP_REG_NAME)
+            return True
+        except FileNotFoundError:
+            return False
+        finally:
+            winreg.CloseKey(key)
+    except OSError:
+        return False
+
+
+def set_startup_enabled(enabled: bool) -> bool:
+    """Set whether SpeedReader runs on Windows startup. Returns success."""
+    if not HAS_WINREG:
+        return False
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REG_KEY, 0, winreg.KEY_SET_VALUE)
+        try:
+            if enabled:
+                # Get the executable path
+                exe_path = sys.executable
+                if exe_path.endswith('python.exe') or exe_path.endswith('pythonw.exe'):
+                    # Running as script - use script path
+                    script_path = os.path.abspath(__file__)
+                    value = f'"{exe_path}" "{script_path}"'
+                else:
+                    # Running as frozen exe
+                    value = f'"{exe_path}"'
+                winreg.SetValueEx(key, STARTUP_REG_NAME, 0, winreg.REG_SZ, value)
+            else:
+                try:
+                    winreg.DeleteValue(key, STARTUP_REG_NAME)
+                except FileNotFoundError:
+                    pass  # Already doesn't exist
+            return True
+        finally:
+            winreg.CloseKey(key)
+    except OSError:
+        return False
 
 # Virtual key codes for supported trigger keys
 KEY_CODES = {
@@ -770,6 +827,18 @@ class SettingsDialog(QDialog):
         orp_layout.addWidget(orp_color_container)
 
         right_layout.addWidget(orp_group)
+
+        # System group
+        system_group = QGroupBox("System")
+        system_layout = QVBoxLayout(system_group)
+        system_layout.setContentsMargins(12, 16, 12, 8)
+        system_layout.setSpacing(8)
+
+        self.startup_checkbox = QCheckBox("Launch on Windows startup")
+        self.startup_checkbox.setToolTip("Start SpeedReader automatically when Windows starts")
+        system_layout.addWidget(self.startup_checkbox)
+
+        right_layout.addWidget(system_group)
         right_layout.addStretch()
 
         columns_layout.addWidget(right_column)
@@ -915,6 +984,10 @@ class SettingsDialog(QDialog):
         self.orp_show_guide.setChecked(orp_guide)
         self._update_orp_fixed_enabled(orp_enabled)
 
+        # System
+        startup_enabled = get_startup_enabled()
+        self.startup_checkbox.setChecked(startup_enabled)
+
         self._update_preview()
 
     def _on_font_size_changed(self, value: int):
@@ -1046,6 +1119,9 @@ class SettingsDialog(QDialog):
         self.settings.set("orp", "color", value=self.orp_color_button.color)
         self.settings.set("orp", "fixed_position", value=self.orp_fixed_position.isChecked())
         self.settings.set("orp", "show_guide", value=self.orp_show_guide.isChecked())
+
+        # System - update registry directly
+        set_startup_enabled(self.startup_checkbox.isChecked())
 
         self.settings.save()
 

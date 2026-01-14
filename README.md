@@ -2,81 +2,134 @@
 
 A Windows system tray application for speed reading using RSVP (Rapid Serial Visual Presentation). Select text in any application, press a hotkey, and read at your own pace.
 
+**RSVP** displays words one at a time at a fixed position, eliminating eye movement and enabling faster reading speeds while maintaining comprehension.
+
 ![Screenshot](screenshot.png)
 
 ## Features
 
-- **Global Hotkey Capture** - Select text anywhere and press your configured hotkey (default: Alt+Shift+Z) to start reading
-- **Adjustable Reading Speed** - Set your words per minute (WPM) from 100-600
-- **ORP Highlighting** - Optimal Recognition Point highlighting helps your eye find the focus point of each word
+### Core Reading
+- **Global Hotkey Capture** - Select text anywhere and press `Alt+Shift+Z` (configurable) to start reading
+- **Wide Speed Range** - 60-900 WPM, adjustable via slider (rounded to nearest 10)
 - **Smart Punctuation Pauses** - Configurable pause multipliers for commas, sentence endings, and paragraphs
-- **Progress Bar** - Visual progress indicator for longer texts (configurable threshold)
-- **Resume Options** - Choose where to resume after pausing (continue, start of sentence, start of paragraph, etc.)
-- **Auto-play** - Optionally start reading automatically when text is captured
-- **Customizable Appearance** - Adjust font size, text color, and ORP highlight color
-- **Dark Theme** - Clean, modern dark interface
+- **Paragraph Detection** - Visual break between paragraphs with extended pause
+
+### ORP (Optimal Recognition Point)
+- **Focus Anchor Highlighting** - Highlights the optimal letter in each word for faster recognition
+- **Fixed-Position Alignment** - Words shift left/right so the highlighted letter stays at a fixed screen position—your eye stays still
+- **Optional Guide Marks** - Subtle visual brackets at the anchor position
+
+### Playback Control
+- **Auto-play** - Optionally start reading automatically with configurable delay
+- **Progress Bar** - Visual indicator for longer texts (configurable threshold, e.g., show only for >15 seconds)
+- **Rewind on Resume** - Choose where to resume after pausing:
+  - Continue where paused
+  - Start of current sentence
+  - Start of current paragraph
+  - 1 or 2 sentences back
+- **End-of-Text Fade** - Final word fades out smoothly to signal completion
+
+### Multi-Monitor Support
+- Displays on the same monitor where you selected text
+- Window sized to 60% of that screen's dimensions
+
+### Interface
+- **System Tray** - Runs quietly in the background
+- **Dark Theme** - Clean, modern dark interface with translucent rounded corners
+- **Customizable Appearance** - Font size (48-120pt), text color, ORP highlight color
+- **Launch on Startup** - Optional Windows startup integration
+- **Persistent Settings** - All settings saved between sessions
 
 ## Installation
 
-1. Ensure you have Python 3.8+ installed
-2. Install dependencies:
-   ```bash
-   pip install PyQt5 pyperclip pynput keyboard
-   ```
-3. Run the application:
-   ```bash
-   python speed_reader.py
-   ```
+### Windows Installer (Recommended)
+Download `SpeedReader_Setup_1.0.0.exe` from the [Releases](https://github.com/LaserAlex/SpeedReader/releases) page and run the installer.
+
+Options during installation:
+- Create desktop shortcut
+- Launch on Windows startup
+
+### From Source
+
+**Requirements:**
+- Windows 10/11
+- Python 3.8+
+
+**Setup:**
+```bash
+pip install PyQt5 pyperclip pynput keyboard pywin32
+python speed_reader.py
+```
 
 ## Usage
 
-1. **Start the app** - It runs in the system tray
-2. **Select text** - In any application (browser, Word, Notepad, etc.)
+1. **Start the app** - It runs in the system tray (look for the blue "R" icon)
+2. **Select text** - In any application (browser, Word, Notepad, PDF reader, etc.)
 3. **Press the hotkey** - Default is `Alt+Shift+Z`
-4. **Read** - Text appears word by word at your configured speed
+4. **Read** - Words appear one at a time at your configured speed
 
 ### Controls
 
 | Key | Action |
 |-----|--------|
 | `Space` | Play/Pause |
-| `Escape` | Hide window |
-| `Left Arrow` | Previous word |
-| `Right Arrow` | Next word |
+| `Escape` | Dismiss window |
+| Slider | Adjust WPM on the fly |
+| Gear icon | Open settings |
 | Click tray icon | Show/Hide window |
-| Right-click tray | Access Settings or Exit |
+| Right-click tray | Settings or Exit |
 
 ### Settings
 
-Access settings via right-click on the tray icon:
+Access via the gear icon in the reader window or right-click the tray icon.
 
-**Playback**
-- Words per minute (WPM)
-- Comma/sentence/paragraph pause multipliers
-- Auto-play on capture with configurable delay
-- Progress bar threshold (hide for short texts)
-- Resume position after pause
+| Section | Options |
+|---------|---------|
+| **Hotkey** | Modifier keys (Alt+Shift, Ctrl+Shift, Ctrl+Alt) + trigger key (Z, X, A, S, C, D, Q, W) |
+| **Playback** | WPM, auto-play, pause multipliers, progress bar threshold, resume behavior |
+| **Appearance** | Font size, text color with presets |
+| **ORP** | Enable highlight, fixed position, guide marks, highlight color |
+| **System** | Launch on Windows startup |
 
-**Hotkey**
-- Choose modifier keys (Alt, Ctrl, Shift, Win combinations)
-- Choose trigger key (A-Z)
+## Building from Source
 
-**Text Appearance**
-- Font size
-- Text color with presets
+### Build Executable
 
-**Focus Anchor (ORP)**
-- Enable/disable ORP highlighting
-- ORP highlight color with presets
+1. Install build dependencies:
+   ```bash
+   pip install pyinstaller pillow
+   ```
 
-## Requirements
+2. Generate the app icon:
+   ```bash
+   python create_icon.py
+   ```
 
-- Windows 10/11
-- Python 3.8+
-- PyQt5
-- pyperclip
-- pynput
-- keyboard
+3. Build the executable:
+   ```bash
+   build.bat
+   ```
+
+   Or manually:
+   ```bash
+   pyinstaller --onefile --noconsole --name SpeedReader --icon=assets/icon.ico speed_reader.py
+   ```
+
+The executable will be created at `dist/SpeedReader.exe`.
+
+### Build Installer
+
+Requires [Inno Setup 6](https://jrsoftware.org/isinfo.php) to be installed.
+
+1. Build the executable first (see above)
+2. Run `build.bat` (automatically builds installer if Inno Setup is found)
+
+Or compile manually:
+```bash
+"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+```
+
+The installer will be created at `dist/SpeedReader_Setup_1.0.0.exe`.
 
 ## License
 
