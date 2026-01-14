@@ -16,10 +16,16 @@ from PyQt5.QtWidgets import (
     QColorDialog, QProgressBar, QSpinBox
 )
 from PyQt5.QtCore import Qt, QTimer, QSharedMemory, pyqtSignal, QObject, QEvent, QRectF
-from PyQt5.QtGui import QFont, QIcon, QPainter, QPixmap, QColor, QPainterPath, QPen
+from PyQt5.QtGui import QFont, QFontMetrics, QIcon, QPainter, QPixmap, QColor, QPainterPath, QPen
 
 import pyperclip
 from pynput import keyboard
+
+try:
+    import win32gui
+    HAS_WIN32GUI = True
+except ImportError:
+    HAS_WIN32GUI = False
 
 __version__ = "0.9.0"
 
@@ -145,7 +151,9 @@ class Settings:
         },
         "orp": {
             "enabled": False,
-            "color": "#FF2B2B"
+            "color": "#FF2B2B",
+            "fixed_position": True,
+            "show_guide": False
         },
         "playback": {
             "wpm": 250,
@@ -722,7 +730,16 @@ class SettingsDialog(QDialog):
         orp_layout.setSpacing(8)
 
         self.orp_enabled = QCheckBox("Enable anchor highlight")
+        self.orp_enabled.stateChanged.connect(self._on_orp_enabled_changed)
         orp_layout.addWidget(self.orp_enabled)
+
+        self.orp_fixed_position = QCheckBox("Fixed anchor position")
+        self.orp_fixed_position.setToolTip("Keep the highlighted letter at a fixed screen position")
+        orp_layout.addWidget(self.orp_fixed_position)
+
+        self.orp_show_guide = QCheckBox("Show guide marks")
+        self.orp_show_guide.setToolTip("Display subtle vertical lines at the anchor position")
+        orp_layout.addWidget(self.orp_show_guide)
 
         orp_color_container = QWidget()
         orp_color_layout = QHBoxLayout(orp_color_container)
@@ -888,10 +905,15 @@ class SettingsDialog(QDialog):
         # ORP
         orp_enabled = self.settings.get("orp", "enabled", default=False)
         orp_color = self.settings.get("orp", "color", default="#FF2B2B")
+        orp_fixed = self.settings.get("orp", "fixed_position", default=True)
+        orp_guide = self.settings.get("orp", "show_guide", default=False)
 
         self.orp_enabled.setChecked(orp_enabled)
         self.orp_color_input.setText(orp_color)
         self.orp_color_button.color = orp_color
+        self.orp_fixed_position.setChecked(orp_fixed)
+        self.orp_show_guide.setChecked(orp_guide)
+        self._update_orp_fixed_enabled(orp_enabled)
 
         self._update_preview()
 
@@ -948,6 +970,19 @@ class SettingsDialog(QDialog):
             self.orp_color_button.color = color
             self.orp_color_preset.setCurrentIndex(0)
             self._update_preview()
+
+    def _on_orp_enabled_changed(self, state: int):
+        """Handle ORP enabled checkbox state change."""
+        enabled = state == Qt.Checked
+        self._update_orp_fixed_enabled(enabled)
+
+    def _update_orp_fixed_enabled(self, enabled: bool):
+        """Enable/disable fixed position and guide checkboxes based on ORP enabled state."""
+        self.orp_fixed_position.setEnabled(enabled)
+        self.orp_show_guide.setEnabled(enabled)
+        opacity = "1.0" if enabled else "0.5"
+        self.orp_fixed_position.setStyleSheet(f"opacity: {opacity};")
+        self.orp_show_guide.setStyleSheet(f"opacity: {opacity};")
 
     def _update_preview(self):
         """Update the preview label."""
@@ -1009,6 +1044,8 @@ class SettingsDialog(QDialog):
         # ORP
         self.settings.set("orp", "enabled", value=self.orp_enabled.isChecked())
         self.settings.set("orp", "color", value=self.orp_color_button.color)
+        self.settings.set("orp", "fixed_position", value=self.orp_fixed_position.isChecked())
+        self.settings.set("orp", "show_guide", value=self.orp_show_guide.isChecked())
 
         self.settings.save()
 
@@ -1113,6 +1150,50 @@ class HotkeyListener(QObject):
         self.current_keys.discard(key)
 
 
+class ORPGuideWidget(QWidget):
+    """Widget that draws subtle guide marks at the ORP anchor position."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self._anchor_ratio = 0.35
+        self._visible = False
+        self._guide_color = QColor(80, 80, 80)  # Subtle gray
+
+    def set_anchor_ratio(self, ratio: float):
+        self._anchor_ratio = ratio
+        self.update()
+
+    def set_visible(self, visible: bool):
+        self._visible = visible
+        self.update()
+
+    def paintEvent(self, event):
+        if not self._visible:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        anchor_x = int(self.width() * self._anchor_ratio)
+        height = self.height()
+
+        # Draw subtle vertical guide lines (top and bottom brackets)
+        pen = QPen(self._guide_color)
+        pen.setWidth(1)
+        painter.setPen(pen)
+
+        # Top bracket
+        bracket_height = 20
+        painter.drawLine(anchor_x, 0, anchor_x, bracket_height)
+        painter.drawLine(anchor_x - 8, 0, anchor_x + 8, 0)
+
+        # Bottom bracket
+        painter.drawLine(anchor_x, height - bracket_height, anchor_x, height)
+        painter.drawLine(anchor_x - 8, height, anchor_x + 8, height)
+
+
 class SpeedReaderWindow(QMainWindow):
     """Main RSVP display window."""
 
@@ -1177,23 +1258,25 @@ class SpeedReaderWindow(QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(24, 24, 24, 24)
 
-        # Word display container (ensures horizontal centering)
-        word_container = QWidget()
-        word_container.setStyleSheet("background-color: transparent;")
-        word_container_layout = QHBoxLayout(word_container)
-        word_container_layout.setContentsMargins(0, 0, 0, 0)
-        word_container_layout.addStretch()
+        # Word display container - uses absolute positioning for fixed ORP
+        self.word_container = QWidget()
+        self.word_container.setStyleSheet("background-color: transparent;")
+        # No layout - we'll position the label manually for fixed ORP mode
 
-        self.word_label = QLabel("")
-        self.word_label.setAlignment(Qt.AlignCenter)
+        self.word_label = QLabel("", self.word_container)
+        self.word_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.word_label.setTextFormat(Qt.RichText)
         self.word_label.setWordWrap(False)
-        self.word_label.setMaximumWidth(int(width * 0.9))
         self.word_label.setStyleSheet("background-color: transparent;")
-        word_container_layout.addWidget(self.word_label)
 
-        word_container_layout.addStretch()
-        layout.addWidget(word_container, stretch=1)
+        # ORP anchor position (35% from left of display area)
+        self._orp_anchor_ratio = 0.35
+
+        # ORP guide marks overlay
+        self.orp_guide = ORPGuideWidget(self.word_container)
+        self.orp_guide.set_anchor_ratio(self._orp_anchor_ratio)
+
+        layout.addWidget(self.word_container, stretch=1)
 
         # Progress bar
         self.progress_bar = QProgressBar()
@@ -1334,19 +1417,93 @@ class SpeedReaderWindow(QMainWindow):
         # Handle paragraph break marker
         if word is None:
             self.word_label.setText("")
+            self._position_word_label(None, 0)
             return
 
         text_color = self.settings.get("appearance", "text_color", default="#F0F0F0")
         orp_enabled = self.settings.get("orp", "enabled", default=False)
         orp_color = self.settings.get("orp", "color", default="#FF2B2B")
+        fixed_position = self.settings.get("orp", "fixed_position", default=True)
 
         if orp_enabled and word:
             orp_index = calculate_orp_index(word)
             html = format_word_with_orp(word, orp_index, text_color, orp_color)
         else:
+            orp_index = 0
             html = f'<span style="color:{text_color}">{word}</span>'
 
         self.word_label.setText(html)
+
+        # Position the label based on ORP settings
+        if orp_enabled and fixed_position:
+            self._position_word_label(word, orp_index)
+        else:
+            self._position_word_label_centered()
+
+        # Update guide visibility
+        show_guide = self.settings.get("orp", "show_guide", default=False)
+        self.orp_guide.set_visible(orp_enabled and fixed_position and show_guide)
+
+    def _position_word_label(self, word, orp_index):
+        """Position word label so ORP character aligns with fixed anchor point."""
+        container_width = self.word_container.width()
+        container_height = self.word_container.height()
+
+        print(f"DEBUG: _position_word_label - word={repr(word)}, container=({container_width}, {container_height})")
+
+        if word is None or not word:
+            # Center empty/blank
+            self.word_label.setGeometry(0, 0, container_width, container_height)
+            self.word_label.setAlignment(Qt.AlignCenter)
+            return
+
+        # Get font metrics for accurate character width calculation
+        font_size = self.settings.get("appearance", "font_size", default=72)
+        font = QFont("Segoe UI", font_size)
+        fm = QFontMetrics(font)
+
+        # Calculate width of text before the ORP character
+        prefix = word[:orp_index]
+        prefix_width = fm.horizontalAdvance(prefix)
+
+        # Calculate width of ORP character (to center on it)
+        orp_char = word[orp_index] if orp_index < len(word) else ""
+        orp_char_width = fm.horizontalAdvance(orp_char)
+
+        # Calculate total word width
+        word_width = fm.horizontalAdvance(word)
+
+        # Anchor point in the container (35% from left)
+        anchor_x = int(container_width * self._orp_anchor_ratio)
+
+        # Position label so ORP character center aligns with anchor
+        # label_x = anchor_x - prefix_width - (orp_char_width / 2)
+        label_x = anchor_x - prefix_width - (orp_char_width // 2)
+
+        # Clamp to prevent overflow on left (very long words)
+        min_x = 10  # Small margin from left edge
+        if label_x < min_x:
+            label_x = min_x
+
+        # Make label wide enough to contain the word with some margin
+        label_width = word_width + 50
+
+        # Clamp to prevent overflow on right
+        max_right = container_width - 10
+        if label_x + label_width > max_right:
+            label_width = max_right - label_x
+
+        # Set label geometry - vertically centered
+        label_y = (container_height - fm.height()) // 2
+        self.word_label.setGeometry(int(label_x), label_y, int(label_width), fm.height() + 20)
+        self.word_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+
+    def _position_word_label_centered(self):
+        """Position word label centered (non-fixed ORP mode)."""
+        container_width = self.word_container.width()
+        container_height = self.word_container.height()
+        self.word_label.setGeometry(0, 0, container_width, container_height)
+        self.word_label.setAlignment(Qt.AlignCenter)
 
     def load_text(self, text: str):
         """Load new text for reading with paragraph detection."""
@@ -1592,15 +1749,18 @@ class SpeedReaderWindow(QMainWindow):
     def changeEvent(self, event):
         """Handle window state changes."""
         if event.type() == QEvent.ActivationChange:
+            print(f"DEBUG: ActivationChange - isActiveWindow={self.isActiveWindow()}")
             if not self.isActiveWindow():
                 QTimer.singleShot(100, self._check_focus)
         super().changeEvent(event)
 
     def _check_focus(self):
         """Check if window should be hidden."""
+        print(f"DEBUG: _check_focus - settings_dialog_open={self.settings_dialog_open}, isActiveWindow={self.isActiveWindow()}, slider_focus={self.wpm_slider.hasFocus()}")
         if self.settings_dialog_open:
             return
         if not self.isActiveWindow() and not self.wpm_slider.hasFocus():
+            print("DEBUG: Hiding window due to focus loss")
             self.hide()
 
     def hideEvent(self, event):
@@ -1611,11 +1771,41 @@ class SpeedReaderWindow(QMainWindow):
         self.is_playing = False
         super().hideEvent(event)
 
+    def resizeEvent(self, event):
+        """Handle window resize - update guide widget size."""
+        super().resizeEvent(event)
+        # Ensure guide widget fills the word container
+        QTimer.singleShot(0, self._update_guide_geometry)
+
+    def _update_guide_geometry(self):
+        """Update the ORP guide widget geometry to match container."""
+        self.orp_guide.setGeometry(0, 0, self.word_container.width(), self.word_container.height())
+
+    def position_on_screen(self, screen):
+        """Position and size the window centered on the given screen."""
+        geom = screen.geometry()
+        width = int(geom.width() * 0.6)
+        height = int(geom.height() * 0.6)
+        x = geom.x() + (geom.width() - width) // 2
+        y = geom.y() + (geom.height() - height) // 2
+        print(f"DEBUG: position_on_screen - screen={screen.name()}, geom={geom}, window=({x}, {y}, {width}, {height})")
+        self.setFixedSize(width, height)
+        self.setGeometry(x, y, width, height)
+
     def showEvent(self, event):
         """Handle window show event."""
         super().showEvent(event)
         self.activateWindow()
         self.setFocus()
+        # Update guide geometry and refresh word position after layout is complete
+        QTimer.singleShot(0, self._on_show_complete)
+
+    def _on_show_complete(self):
+        """Called after window is fully shown and laid out."""
+        self._update_guide_geometry()
+        # Refresh the current word display to fix initial positioning
+        if self.words and self.current_index < len(self.words):
+            self._display_word(self.words[self.current_index])
 
 
 class SpeedReaderApp(QApplication):
@@ -1635,6 +1825,8 @@ class SpeedReaderApp(QApplication):
 
         self.window = SpeedReaderWindow(self.settings)
         self.window.settings_requested.connect(self._show_settings)
+
+        self._target_screen = None
 
         self._setup_tray()
 
@@ -1730,8 +1922,46 @@ class SpeedReaderApp(QApplication):
                 self.window.show()
                 self.window.activateWindow()
 
+    def _get_screen_for_foreground_window(self):
+        """Get the screen containing the currently active/foreground window.
+
+        Returns the screen where the foreground window is located, or primary screen as fallback.
+        """
+        target_screen = self.primaryScreen()
+        primary_screen = self.primaryScreen()
+
+        print(f"DEBUG: Primary screen: {primary_screen.name()} geometry={primary_screen.geometry()}")
+        print(f"DEBUG: All screens: {[(s.name(), s.geometry()) for s in self.screens()]}")
+
+        if HAS_WIN32GUI:
+            try:
+                hwnd = win32gui.GetForegroundWindow()
+                if hwnd:
+                    rect = win32gui.GetWindowRect(hwnd)
+                    # Get center point of the foreground window
+                    center_x = (rect[0] + rect[2]) // 2
+                    center_y = (rect[1] + rect[3]) // 2
+                    print(f"DEBUG: Foreground window rect={rect}, center=({center_x}, {center_y})")
+
+                    # Find which screen contains this point
+                    for screen in self.screens():
+                        geom = screen.geometry()
+                        if geom.contains(center_x, center_y):
+                            target_screen = screen
+                            print(f"DEBUG: Found matching screen: {screen.name()}")
+                            break
+            except Exception as e:
+                print(f"DEBUG: Exception in screen detection: {e}")
+
+        is_primary = (target_screen == primary_screen)
+        print(f"DEBUG: Target screen: {target_screen.name()} geometry={target_screen.geometry()} is_primary={is_primary}")
+
+        return target_screen
+
     def _on_hotkey(self):
         """Handle global hotkey press."""
+        # Detect which screen has the foreground window BEFORE clipboard capture
+        self._target_screen = self._get_screen_for_foreground_window()
         QTimer.singleShot(100, self._process_hotkey)
 
     def _process_hotkey(self):
@@ -1748,6 +1978,7 @@ class SpeedReaderApp(QApplication):
                     pass
 
             self._old_clipboard = pyperclip.paste()
+            print(f"DEBUG: Clipboard BEFORE Ctrl+C: {repr(self._old_clipboard[:100] if self._old_clipboard else None)}")
 
             # Use keyboard library for Ctrl+C simulation
             # Use press/release instead of send for more reliable behavior
@@ -1755,6 +1986,7 @@ class SpeedReaderApp(QApplication):
             kb_sim.press('c')
             kb_sim.release('c')
             kb_sim.release('ctrl')
+            print("DEBUG: Ctrl+C simulated")
 
             # Longer delay for clipboard to update (400ms)
             QTimer.singleShot(400, self._check_clipboard)
@@ -1774,6 +2006,8 @@ class SpeedReaderApp(QApplication):
         """Check clipboard after Ctrl+C simulation."""
         try:
             new_text = pyperclip.paste()
+            print(f"DEBUG: Clipboard AFTER Ctrl+C: {repr(new_text[:100] if new_text else None)}")
+            print(f"DEBUG: Changed? {new_text != self._old_clipboard}")
 
             text_loaded = False
             if new_text and new_text.strip():
@@ -1787,6 +2021,10 @@ class SpeedReaderApp(QApplication):
             #         pyperclip.copy(self._old_clipboard)
             #     except Exception:
             #         pass
+
+            # Position window on the screen where the hotkey was triggered
+            if hasattr(self, '_target_screen') and self._target_screen:
+                self.window.position_on_screen(self._target_screen)
 
             self.window.show()
             self.window.activateWindow()
