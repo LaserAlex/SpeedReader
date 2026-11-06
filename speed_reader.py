@@ -33,6 +33,14 @@ try:
 except ImportError:
     HAS_WINREG = False
 
+try:
+    import asyncio
+    from winocr import recognize_pil
+    from PIL import ImageGrab
+    HAS_OCR = True
+except ImportError:
+    HAS_OCR = False
+
 __version__ = "1.0.0"
 
 # Registry key for Windows startup
@@ -1525,8 +1533,6 @@ class SpeedReaderWindow(QMainWindow):
         container_width = self.word_container.width()
         container_height = self.word_container.height()
 
-        print(f"DEBUG: _position_word_label - word={repr(word)}, container=({container_width}, {container_height})")
-
         if word is None or not word:
             # Center empty/blank
             self.word_label.setGeometry(0, 0, container_width, container_height)
@@ -1691,6 +1697,9 @@ class SpeedReaderWindow(QMainWindow):
             self.is_playing = False
             self.finished = True
             self._update_progress()
+            # Auto-hide if window doesn't have focus
+            if not self.isActiveWindow():
+                self.hide()
             return
 
         # Interpolate color
@@ -1821,6 +1830,22 @@ class SpeedReaderWindow(QMainWindow):
             event.accept()
         else:
             super().keyPressEvent(event)
+
+    def mousePressEvent(self, event):
+        """Handle mouse press events - click to play/pause."""
+        if event.button() == Qt.LeftButton:
+            # Dead zone at bottom 120px for slider and settings button
+            dead_zone_height = 120
+            click_y = event.pos().y()
+            window_height = self.height()
+
+            if click_y < window_height - dead_zone_height:
+                # Click is in the word display area - toggle playback
+                self.toggle_playback()
+                event.accept()
+                return
+
+        super().mousePressEvent(event)
 
     def changeEvent(self, event):
         """Handle window state changes."""
@@ -2034,6 +2059,52 @@ class SpeedReaderApp(QApplication):
 
         return target_screen
 
+    def _capture_via_ocr(self) -> str:
+        """Capture text from the active window using OCR.
+
+        Returns the extracted text, or empty string if OCR fails or is unavailable.
+        """
+        if not HAS_OCR:
+            print("DEBUG: OCR not available (winocr/Pillow not installed)")
+            return ""
+
+        if not HAS_WIN32GUI:
+            print("DEBUG: OCR requires win32gui for window detection")
+            return ""
+
+        try:
+            # Get the foreground window bounds
+            hwnd = win32gui.GetForegroundWindow()
+            if not hwnd:
+                print("DEBUG: No foreground window found for OCR")
+                return ""
+
+            rect = win32gui.GetWindowRect(hwnd)
+            left, top, right, bottom = rect
+            print(f"DEBUG: OCR - capturing window rect=({left}, {top}, {right}, {bottom})")
+
+            # Screenshot the window region
+            screenshot = ImageGrab.grab(bbox=(left, top, right, bottom))
+
+            # Run OCR using winocr (uses Windows built-in OCR)
+            # winocr is async, so we need to run it in an event loop
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                result = loop.run_until_complete(recognize_pil(screenshot, lang='en'))
+            finally:
+                loop.close()
+
+            # Extract text from OCR result
+            text = result.text if result else ""
+            print(f"DEBUG: OCR extracted {len(text)} characters")
+
+            return text.strip()
+
+        except Exception as e:
+            print(f"DEBUG: OCR failed with error: {e}")
+            return ""
+
     def _on_hotkey(self):
         """Handle global hotkey press."""
         # Detect which screen has the foreground window BEFORE clipboard capture
@@ -2086,10 +2157,21 @@ class SpeedReaderApp(QApplication):
             print(f"DEBUG: Changed? {new_text != self._old_clipboard}")
 
             text_loaded = False
-            if new_text and new_text.strip():
-                if new_text != self._old_clipboard or not self.window.isVisible():
-                    self.window.load_text(new_text)
+            clipboard_changed = new_text != self._old_clipboard
+
+            if clipboard_changed and new_text and new_text.strip():
+                # Clipboard changed - use new text
+                self.window.load_text(new_text)
+                text_loaded = True
+            elif not clipboard_changed:
+                # Clipboard unchanged - try OCR fallback
+                print("DEBUG: Clipboard unchanged, attempting OCR fallback")
+                ocr_text = self._capture_via_ocr()
+                if ocr_text:
+                    self.window.load_text(ocr_text)
                     text_loaded = True
+                else:
+                    print("DEBUG: OCR fallback returned no text")
 
             # TODO: Clipboard restore disabled - was causing capture to fail
             # if self._old_clipboard is not None:
